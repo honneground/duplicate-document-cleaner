@@ -1,0 +1,356 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: windows-latest
+            artifact: duplicate-document-cleaner-windows-x64
+          - name: arm64
+            runner: windows-11-arm
+            artifact: duplicate-document-cleaner-windows-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          prefix-key: windows-${{ matrix.name }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri -- build --bundles nsis
+      - name: Stage Windows installer
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) {
+            throw "No NSIS setup executable found in src-tauri/target/release/bundle/nsis"
+          }
+          Copy-Item -LiteralPath $setup.FullName -Destination "windows-setup.exe" -Force
+          Write-Host "Staged $($setup.Name) -> windows-setup.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-setup
+          path: windows-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-portable
+          path: src-tauri/target/release/duplicate-document-cleaner.exe
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          prefix-key: macos-arm64
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri -- build --bundles app
+      - name: Ad-hoc sign .app and create .dmg
+        run: |
+          set -euo pipefail
+          APP_PATH="src-tauri/target/release/bundle/macos/Duplicate Document Cleaner.app"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+          mkdir -p dmg-staging
+          cp -R "$APP_PATH" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "Duplicate Document Cleaner" -srcfolder dmg-staging -ov -format UDZO duplicate-document-cleaner-macos.dmg
+          rm -rf dmg-staging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duplicate-document-cleaner-macos
+          path: duplicate-document-cleaner-macos.dmg
+
+  linux:
+    name: Linux (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: ubuntu-latest
+            artifact: duplicate-document-cleaner-linux-x64
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            artifact: duplicate-document-cleaner-linux-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          prefix-key: linux-${{ matrix.name }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri -- build --bundles deb,appimage
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+      - name: Stage Linux bundles
+        run: |
+          set -euo pipefail
+          DEB_FILE="$(find src-tauri/target/release/bundle/deb -type f -name '*.deb' | head -n1)"
+          if [ -z "$DEB_FILE" ]; then
+            echo "No .deb bundle found" >&2
+            exit 1
+          fi
+          APPIMAGE_FILE="$(find src-tauri/target/release/bundle/appimage -type f -name '*.AppImage' | head -n1)"
+          if [ -z "$APPIMAGE_FILE" ]; then
+            echo "No .AppImage bundle found" >&2
+            exit 1
+          fi
+          cp "$DEB_FILE" linux-pkg.deb
+          cp "$APPIMAGE_FILE" linux-portable.AppImage
+          ls -lh linux-pkg.deb linux-portable.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-deb
+          path: linux-pkg.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-appimage
+          path: linux-portable.AppImage
+
+  android:
+    name: Android (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64
+            rust_target: aarch64-linux-android
+            tauri_target: aarch64
+            apk_glob: "*arm64*.apk"
+            artifact: duplicate-document-cleaner-android-arm64
+            out_name: duplicate-document-cleaner-android-arm64.apk
+          - name: x64
+            rust_target: x86_64-linux-android
+            tauri_target: x86_64
+            apk_glob: "*x86_64*.apk"
+            artifact: duplicate-document-cleaner-android-x64
+            out_name: duplicate-document-cleaner-android-x64.apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Configure Android NDK and build tools
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+
+          TO_INSTALL=()
+          NDK_DIR="$(ls -1d "$ANDROID_HOME"/ndk/27.* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            TO_INSTALL+=("ndk;27.2.12479018")
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+
+          BUILD_TOOLS_DIR="$(ls -1d "$ANDROID_HOME"/build-tools/35.* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            TO_INSTALL+=("build-tools;35.0.0")
+            BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/35.0.0"
+          fi
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+            TO_INSTALL+=("platforms;android-35")
+          fi
+
+          if [ ${#TO_INSTALL[@]} -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${TO_INSTALL[*]}"
+            "$SDKMANAGER" --install "${TO_INSTALL[@]}"
+          else
+            echo "Reusing pre-installed Android NDK and SDK components."
+          fi
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS=$BUILD_TOOLS_DIR" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          prefix-key: android-${{ matrix.name }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: npx tauri android init --ci
+      - run: node scripts/configure-android.mjs
+      - run: npx tauri android build --apk --split-per-abi --target ${{ matrix.tauri_target }}
+      - name: Sign Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_BUILD_TOOLS"
+          OUT_NAME="${{ matrix.out_name }}"
+          APK_GLOB="${{ matrix.apk_glob }}"
+          raw_apk="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "$APK_GLOB" | head -n1)"
+          if [ -z "$raw_apk" ]; then
+            echo "No APK matching $APK_GLOB found" >&2
+            exit 1
+          fi
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.keystore
+            STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          else
+            STORE_PASS="android"
+            KEY_ALIAS="androiddebugkey"
+            KEY_PASS="android"
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -storepass "$STORE_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Duplicate Document Cleaner,O=OpenSource,C=US"
+          fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$raw_apk" "aligned-$OUT_NAME"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass "pass:$STORE_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$OUT_NAME" \
+            "aligned-$OUT_NAME"
+          "$BUILD_TOOLS/apksigner" verify "$OUT_NAME"
+          rm -f "aligned-$OUT_NAME" release.keystore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.out_name }}
+
+  release:
+    name: Publish Release
+    needs: [windows, macos, linux, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Prepare release assets
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-assets
+          cp release-artifacts/duplicate-document-cleaner-windows-x64-setup/windows-setup.exe "release-assets/duplicate-document-cleaner-${TAG}-windows-x64-setup.exe"
+          cp release-artifacts/duplicate-document-cleaner-windows-x64-portable/duplicate-document-cleaner.exe "release-assets/duplicate-document-cleaner-${TAG}-windows-x64-portable.exe"
+          cp release-artifacts/duplicate-document-cleaner-windows-arm64-setup/windows-setup.exe "release-assets/duplicate-document-cleaner-${TAG}-windows-arm64-setup.exe"
+          cp release-artifacts/duplicate-document-cleaner-windows-arm64-portable/duplicate-document-cleaner.exe "release-assets/duplicate-document-cleaner-${TAG}-windows-arm64-portable.exe"
+          cp release-artifacts/duplicate-document-cleaner-macos/duplicate-document-cleaner-macos.dmg "release-assets/duplicate-document-cleaner-${TAG}-macos-arm64.dmg"
+          cp release-artifacts/duplicate-document-cleaner-linux-x64-deb/linux-pkg.deb "release-assets/duplicate-document-cleaner-${TAG}-linux-x64.deb"
+          cp release-artifacts/duplicate-document-cleaner-linux-x64-appimage/linux-portable.AppImage "release-assets/duplicate-document-cleaner-${TAG}-linux-x64.AppImage"
+          chmod +x "release-assets/duplicate-document-cleaner-${TAG}-linux-x64.AppImage"
+          cp release-artifacts/duplicate-document-cleaner-linux-arm64-deb/linux-pkg.deb "release-assets/duplicate-document-cleaner-${TAG}-linux-arm64.deb"
+          cp release-artifacts/duplicate-document-cleaner-linux-arm64-appimage/linux-portable.AppImage "release-assets/duplicate-document-cleaner-${TAG}-linux-arm64.AppImage"
+          chmod +x "release-assets/duplicate-document-cleaner-${TAG}-linux-arm64.AppImage"
+          cp release-artifacts/duplicate-document-cleaner-android-arm64/duplicate-document-cleaner-android-arm64.apk "release-assets/duplicate-document-cleaner-${TAG}-android-arm64.apk"
+          cp release-artifacts/duplicate-document-cleaner-android-x64/duplicate-document-cleaner-android-x64.apk "release-assets/duplicate-document-cleaner-${TAG}-android-x64.apk"
+          (cd release-assets && sha256sum duplicate-document-cleaner-* > SHA256SUMS.txt)
+          node scripts/sign-release.mjs release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt.sig
+          ls -lh release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Duplicate Document Cleaner $TAG" \
+              --generate-notes \
+              -R "${{ github.repository }}"
+          fi

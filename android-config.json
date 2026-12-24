@@ -1,0 +1,9 @@
+{
+  "storageMode": "saf",
+  "canonicalMode": "document",
+  "appName": "Duplicate Document Cleaner",
+  "slug": "duplicate-document-cleaner",
+  "repoSlug": "honneground/duplicate-document-cleaner",
+  "defaultLightBg": "#F3F6FD",
+  "defaultDarkBg": "#111318"
+}

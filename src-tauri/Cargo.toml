@@ -1,0 +1,27 @@
+[package]
+name = "duplicate-document-cleaner"
+version = "1.0.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+name = "duplicate_document_cleaner_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+duplicate-cleaner-core = { path = "../core/crates/cleaner-core" }
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tauri = { version = "2", features = [] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-dialog = "2"
