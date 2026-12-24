@@ -57,3 +57,9 @@ npm test
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+## License
+
+Copyright (C) 2026 honneground
+
+This project is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`).
