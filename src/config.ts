@@ -5,7 +5,7 @@ import { fingerprintDocumentFile } from "./webDocumentCanonical.ts";
 
 export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
   appName: "Duplicate Document Cleaner",
-  appVersion: "1.0.1",
+  appVersion: "1.0.2",
   slug: "duplicate-document-cleaner",
   repoSlug: "honneground/duplicate-document-cleaner",
   storagePrefix: "duplicate-document-cleaner",
