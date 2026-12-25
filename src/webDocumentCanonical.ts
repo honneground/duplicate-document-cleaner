@@ -73,13 +73,37 @@ function normalizeOoxmlXml(entryPath: string, text: string): string {
   return out;
 }
 
-function normalizeEpubOpf(text: string): string {
-  let out = normalizeLineEndings(text);
-  out = out.replace(
-    /<meta\b[^>]*property=["']dcterms:modified["'][^>]*>[\s\S]*?<\/meta>/g,
+/** Settings inside the book information that change how pages are shown or read aloud. */
+const EPUB_DISPLAY_SETTING =
+  /["'](?:rendition:|media:|fixed-layout|original-resolution|primary-writing-mode|orientation-lock|book-type|zero-gutter|zero-margin)/;
+
+/**
+ * Drops the book information (title, author, identifier, dates, ...) and keeps display settings.
+ * Scrambled fonts are decoded with the identifier, so it can be kept.
+ */
+function normalizeEpubOpf(text: string, keepIdentifier: boolean): string {
+  return normalizeLineEndings(text).replace(
+    /<metadata(?=[\s>])([\s\S]*?)<\/metadata>/g,
+    (_, body: string) =>
+      body
+        .split("<")
+        .slice(1)
+        .filter(
+          (element) =>
+            (element.startsWith("meta") && EPUB_DISPLAY_SETTING.test(element)) ||
+            (keepIdentifier && element.startsWith("dc:identifier"))
+        )
+        .map((element) => `<${element.trimEnd()}`)
+        .join("")
+  );
+}
+
+/** The EPUB 2 table of contents repeats the identifier, title, and author of the book. */
+function normalizeEpubNcx(text: string): string {
+  return normalizeLineEndings(text).replace(
+    /<(head|docTitle|docAuthor)(?=[\s>])[\s\S]*?<\/\1>/g,
     ""
   );
-  return out;
 }
 
 async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
@@ -169,11 +193,14 @@ async function readZipEntries(bytes: Uint8Array): Promise<Map<string, Uint8Array
 /** Lossless canonical SHA-256 fingerprint matching the native Rust/Android document rules. */
 export async function canonicalizeDocumentBytes(
   fileName: string,
-  raw: Uint8Array
+  raw: Uint8Array,
+  compare: ReadonlySet<string> = new Set()
 ): Promise<string> {
   const ext = fileExtLower(fileName);
+  const properties = compare.has("properties");
 
   if (PLAIN_TEXT_EXTS.has(ext)) {
+    if (compare.has("text_encoding")) return await sha256Hex(raw);
     const decoded = decodeUtf8OrNull(raw);
     if (decoded !== null) {
       const stripped = decoded.startsWith("\uFEFF") ? decoded.slice(1) : decoded;
@@ -187,12 +214,15 @@ export async function canonicalizeDocumentBytes(
     const rawEntries = await readZipEntries(raw);
     const isOoxml = OOXML_EXTS.has(ext);
     const isOdf = ODF_EXTS.has(ext);
+    const keepIdentifier = rawEntries.has("META-INF/encryption.xml");
     const kept: Array<[string, Uint8Array]> = [];
 
     for (const [entryPath, payload] of rawEntries.entries()) {
       const lower = entryPath.toLowerCase();
-      if (isOoxml && lower.startsWith("docprops/")) continue;
-      if (isOdf && (lower === "meta.xml" || lower.startsWith("thumbnails/"))) continue;
+      if (isOoxml && lower.startsWith("docprops/")) {
+        if (!properties || lower.startsWith("docprops/thumbnail")) continue;
+      }
+      if (isOdf && ((lower === "meta.xml" && !properties) || lower.startsWith("thumbnails/"))) continue;
 
       let outBytes = payload;
       if (isOoxml && (lower.endsWith(".xml") || lower.endsWith(".rels"))) {
@@ -200,10 +230,12 @@ export async function canonicalizeDocumentBytes(
         if (text !== null) {
           outBytes = textEncoder.encode(normalizeOoxmlXml(entryPath, text));
         }
-      } else if (ext === "epub" && lower.endsWith(".opf")) {
+      } else if (ext === "epub" && /\.(?:opf|ncx)$/.test(lower) && !properties) {
         const text = decodeUtf8OrNull(payload);
         if (text !== null) {
-          outBytes = textEncoder.encode(normalizeEpubOpf(text));
+          outBytes = textEncoder.encode(
+            lower.endsWith(".opf") ? normalizeEpubOpf(text, keepIdentifier) : normalizeEpubNcx(text)
+          );
         }
       }
       kept.push([entryPath, outBytes]);
@@ -231,9 +263,61 @@ export async function canonicalizeDocumentBytes(
 }
 
 export async function fingerprintDocumentFile(
-  file: File
+  file: File,
+  compare: ReadonlySet<string>
 ): Promise<{ hashHex: string; width?: number; height?: number }> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const hashHex = await canonicalizeDocumentBytes(file.name, bytes);
+  const hashHex = await canonicalizeDocumentBytes(file.name, bytes, compare);
   return { hashHex, width: 0, height: 0 };
+}
+
+const OOXML_DETAILS: [name: string, tag: string][] = [
+  ["Title", "dc:title"],
+  ["Author", "dc:creator"],
+  ["Subject", "dc:subject"],
+  ["Keywords", "cp:keywords"],
+  ["Description", "dc:description"],
+  ["Category", "cp:category"],
+];
+const ODF_DETAILS: [name: string, tag: string][] = [
+  ["Title", "dc:title"],
+  ["Author", "(?:dc:creator|meta:initial-creator)"],
+  ["Subject", "dc:subject"],
+  ["Keywords", "meta:keyword"],
+  ["Description", "dc:description"],
+];
+
+const EPUB_DETAILS: [name: string, tag: string][] = [
+  ["Title", "dc:title"],
+  ["Author", "dc:creator"],
+  ["Subject", "dc:subject"],
+  ["Description", "dc:description"],
+  ["Publisher", "dc:publisher"],
+  ["Date", "dc:date"],
+];
+
+/** Filled-in document properties. Other formats only match here when their properties are equal. */
+export async function documentDetails(
+  fileName: string,
+  raw: Uint8Array
+): Promise<string[] | undefined> {
+  const ext = fileExtLower(fileName);
+  let source: { part: string; fields: [name: string, tag: string][] };
+  if (OOXML_EXTS.has(ext)) source = { part: "docprops/core.xml", fields: OOXML_DETAILS };
+  else if (ODF_EXTS.has(ext)) source = { part: "meta.xml", fields: ODF_DETAILS };
+  else if (ext === "epub") source = { part: ".opf", fields: EPUB_DETAILS };
+  else return undefined;
+  const entries = await readZipEntries(raw);
+  const part = [...entries].find(([entryPath]) => {
+    const lower = entryPath.toLowerCase();
+    return lower === source.part || (source.part === ".opf" && lower.endsWith(".opf"));
+  })?.[1];
+  const xml = part ? (decodeUtf8OrNull(part) ?? "") : "";
+  return source.fields
+    .filter(([, tag]) => new RegExp(`<${tag}(?:\\s[^>]*)?>\\s*[^<\\s]`).test(xml))
+    .map(([name]) => name);
+}
+
+export async function readDocumentDetails(file: File): Promise<string[] | undefined> {
+  return documentDetails(file.name, new Uint8Array(await file.arrayBuffer()));
 }

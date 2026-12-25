@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canonicalizeDocumentBytes } from "./src/webDocumentCanonical.ts";
+import { canonicalizeDocumentBytes, documentDetails } from "./src/webDocumentCanonical.ts";
 
 function crc32(bytes) {
   let c = 0xffffffff;
@@ -152,15 +152,75 @@ test("ODF and EPUB normalize container metadata only", async () => {
   );
 
   const epubA = makeStoredZip([
-    ["content.opf", '<pkg><meta property="dcterms:modified">2025-01-01T00:00:00Z</meta></pkg>'],
+    ["content.opf", '<pkg><metadata><meta property="dcterms:modified">2025-01-01T00:00:00Z</meta></metadata></pkg>'],
     ["ch1.xhtml", "<p>Chapter 1</p>"],
   ]);
   const epubB = makeStoredZip([
     ["ch1.xhtml", "<p>Chapter 1</p>"],
-    ["content.opf", '<pkg><meta property="dcterms:modified">2026-12-25T00:00:00Z</meta></pkg>'],
+    ["content.opf", '<pkg><metadata><meta property="dcterms:modified">2026-12-25T00:00:00Z</meta></metadata></pkg>'],
   ]);
   assert.equal(
     await canonicalizeDocumentBytes("a.epub", epubA),
     await canonicalizeDocumentBytes("b.epub", epubB)
   );
+});
+
+test("properties and line endings only count when asked to", async () => {
+  const same = async (name, a, b, ...compare) => {
+    const hash = (raw) => canonicalizeDocumentBytes(name, raw, new Set(compare));
+    return (await hash(a)) === (await hash(b));
+  };
+  const text = (value) => new TextEncoder().encode(value);
+  assert.equal(await same("a.txt", text("a\r\nb"), text("a\nb")), true);
+  assert.equal(await same("a.txt", text("a\r\nb"), text("a\nb"), "properties"), true);
+  assert.equal(await same("a.txt", text("a\r\nb"), text("a\nb"), "text_encoding"), false);
+
+  const docx = (author, thumb) =>
+    makeStoredZip([
+      ["docProps/core.xml", `<core>${author}</core>`],
+      ["docProps/thumbnail.jpeg", thumb],
+      ["word/document.xml", "<w:document/>"],
+    ]);
+  assert.equal(await same("a.docx", docx("Ann", "1"), docx("Ben", "2")), true);
+  assert.equal(await same("a.docx", docx("Ann", "1"), docx("Ben", "1"), "properties"), false);
+  assert.equal(await same("a.docx", docx("Ann", "1"), docx("Ann", "2"), "properties"), true);
+
+  const odt = (meta) => makeStoredZip([["meta.xml", meta], ["content.xml", "<doc/>"]]);
+  assert.equal(await same("a.odt", odt("1"), odt("2")), true);
+  assert.equal(await same("a.odt", odt("1"), odt("2"), "properties"), false);
+  const epub = (author, layout = "reflowable", body = "Hi", scrambled = false) =>
+    makeStoredZip([
+      [
+        "OEBPS/c.opf",
+        `<package><metadata xmlns:dc="x">\n <dc:identifier>${author}-1</dc:identifier>` +
+          `<dc:title>Book of ${author}</dc:title><dc:creator>${author}</dc:creator>` +
+          `<meta property="rendition:layout">${layout}</meta>\n</metadata><manifest/></package>`,
+      ],
+      [
+        "OEBPS/toc.ncx",
+        `<ncx><head><meta name="dtb:uid" content="${author}"/></head>` +
+          `<docTitle><text>${author}</text></docTitle><navMap>${body}</navMap></ncx>`,
+      ],
+      ["OEBPS/ch1.xhtml", body],
+      ...(scrambled ? [["META-INF/encryption.xml", "<encryption/>"]] : []),
+    ]);
+  assert.equal(await same("a.epub", epub("Ann"), epub("Ben")), true);
+  assert.equal(await same("a.epub", epub("Ann"), epub("Ben"), "properties"), false);
+  assert.equal(await same("a.epub", epub("Ann"), epub("Ann", "pre-paginated")), false);
+  assert.equal(await same("a.epub", epub("Ann"), epub("Ann", "reflowable", "Bye")), false);
+  const scrambled = (author) => epub(author, "reflowable", "Hi", true);
+  assert.equal(await same("a.epub", scrambled("Ann"), scrambled("Ben")), false);
+  assert.deepEqual(await documentDetails("a.epub", epub("Ann")), ["Title", "Author"]);
+});
+
+test("details list only filled document properties", async () => {
+  const core =
+    "<dc:title>Plan</dc:title><dc:creator>\n Ann</dc:creator><dc:subject></dc:subject>" +
+    '<cp:keywords/><dc:description xml:lang="en">Hi</dc:description><dc:titlepage>x</dc:titlepage>';
+  const docx = makeStoredZip([["docProps/core.xml", core], ["word/document.xml", "<w/>"]]);
+  assert.deepEqual(await documentDetails("a.docx", docx), ["Title", "Author", "Description"]);
+  const odt = makeStoredZip([["meta.xml", "<meta:initial-creator>A</meta:initial-creator>"]]);
+  assert.deepEqual(await documentDetails("a.odt", odt), ["Author"]);
+  assert.deepEqual(await documentDetails("a.docx", makeStoredZip([["w.xml", "<w/>"]])), []);
+  assert.equal(await documentDetails("a.pdf", new Uint8Array(4)), undefined);
 });

@@ -1,7 +1,7 @@
 import type { CleanerAppConfig } from "@cleaner-core/appConfig.ts";
 import { AppMark } from "./AppMark.tsx";
 import { ScanHeroArt } from "./ScanHeroArt.tsx";
-import { fingerprintDocumentFile } from "./webDocumentCanonical.ts";
+import { fingerprintDocumentFile, readDocumentDetails } from "./webDocumentCanonical.ts";
 
 export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
   appName: "Duplicate Document Cleaner",
@@ -27,11 +27,29 @@ export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
     "Canonical content · Ignores metadata & re-save noise while keeping text, layout, and embedded media exact",
   standardDescriptionWeb:
     "Canonical content · Normalizes text & Office/ODF/EPUB containers (PDF uses exact bytes in browser)",
+  detailsLabel: "Properties",
+  webDetails: readDocumentDetails,
+  matchOptions: [
+    {
+      id: "properties",
+      title: "Document properties must match",
+      description:
+        "Off (default): title, author, dates, and other properties of PDF, Office, OpenDocument, and EPUB files are ignored. On: saving a document again usually makes it different.",
+      web: true,
+    },
+    {
+      id: "text_encoding",
+      title: "Line endings must match",
+      description:
+        "Off (default): text files match whether they use Windows or Unix line endings, with or without a byte order mark.",
+      web: true,
+    },
+  ],
   standardAnalyzingLabel: "Analyzing documents",
   webStandardFingerprint: fingerprintDocumentFile,
   webPickerStartIn: "documents",
   exactFileDescriptionNative:
-    "Exact file · Size bucketing, 4 KB head/tail sampling, streaming BLAKE3, and hardlink exclusion",
+    "Exact file · Size bucketing, 4 KB head/tail sampling, and streaming BLAKE3",
   exactFileDescriptionWeb:
     "Exact file · Size bucketing, 4 KB head/tail sampling, and SHA-256 verification",
   formatFilterMode: "formats",
@@ -66,7 +84,7 @@ export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
       label: "EPUB",
       extensions: ["epub"],
       description:
-        "eBook containers ignore ZIP ordering, timestamps, and dcterms:modified metadata while preserving chapters and assets verbatim.",
+        "eBook containers ignore ZIP ordering, timestamps, and book information (title, author, identifier, dates) while keeping chapters, layout settings, and assets exact.",
     },
     {
       id: "text",

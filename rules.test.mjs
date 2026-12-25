@@ -13,3 +13,13 @@ test("keep rules select expected duplicate file copy", () => {
   assert.deepEqual([...pick([g], { manual: false, criteria: ["path_shallow"] })], [0]);
   assert.deepEqual([...pick([g], { manual: false, criteria: ["newest"] })], [1]);
 });
+
+test("same file name keeps the original location, then the older file", () => {
+  const photo = (id, path, modified) => ({
+    id, path, modified, name: path.split("/").pop(), rank: 0, size: 1, protected: false,
+  });
+  const nested = [photo(0, "Big/copies/IMG_1.jpg", 5), photo(1, "Photos/IMG_1.jpg", 9)];
+  assert.deepEqual([...pick([nested], 0)], [0]);
+  const sameDepth = [photo(0, "A/IMG_1.jpg", 9), photo(1, "B/IMG_1.jpg", 5)];
+  assert.deepEqual([...pick([sameDepth], 0)], [0]);
+});
