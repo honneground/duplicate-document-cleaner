@@ -5,7 +5,7 @@ import { fingerprintDocumentFile, readDocumentDetails } from "./webDocumentCanon
 
 export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
   appName: "Duplicate Document Cleaner",
-  appVersion: "1.2.0",
+  appVersion: "1.2.1",
   slug: "duplicate-document-cleaner",
   repoSlug: "honneground/duplicate-document-cleaner",
   storagePrefix: "duplicate-document-cleaner",
@@ -32,16 +32,16 @@ export const DOCUMENT_CLEANER_CONFIG: CleanerAppConfig = {
   matchOptions: [
     {
       id: "properties",
-      title: "Document properties must match",
+      title: "Compare document properties",
       description:
-        "Off (default): title, author, dates, and other properties of PDF, Office, OpenDocument, and EPUB files are ignored. On: saving a document again usually makes it different.",
+        "Keep PDF, Office, ODF, and EPUB files separate when title, author, dates, or other metadata differs.",
       web: true,
     },
     {
       id: "text_encoding",
-      title: "Line endings must match",
+      title: "Compare line endings",
       description:
-        "Off (default): text files match whether they use Windows or Unix line endings, with or without a byte order mark.",
+        "Keep plain-text files separate when Windows/Unix line endings or UTF-8 BOM differ.",
       web: true,
     },
   ],

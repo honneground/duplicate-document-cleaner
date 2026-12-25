@@ -1,6 +1,6 @@
 {
   "productName": "Duplicate Document Cleaner",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "identifier": "com.honneground.duplicatedocumentcleaner",
   "build": {
     "frontendDist": "../dist",
